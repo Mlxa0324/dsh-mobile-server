@@ -30,7 +30,7 @@
 
 ### A1-11. Docker Compose 一键部署（fork 自托管）
 - **典型说法**：「fork 到我的仓库」「加个 docker-compose」「一键启动」「容器里怎么配密钥」「Docker 部署」。
-- **改哪里**：根目录 `Dockerfile`（三 stage：rust:1.90-slim-bookworm 编默认 gnu 目标 relay、node:22-alpine 单独编控制台前端、debian:bookworm-slim 只留二进制与 dist-console 非 root 运行，healthcheck 打 `/healthz`）、`docker-compose.yml`（relay + caddy 反代 80/443，env_file 可选 + environment 默认值，四个命名卷持久化 data/logs/caddy 数据）、`Caddyfile`（默认 `:80` 裸 HTTP 开箱即用；反代 18788，WS/SSE 路径 `flush_interval -1`，改成域名时自动 HTTPS）、`.env.example`（端口、OIDC、隧道准入密钥、主控地址、OTA token 的填写位置）、`.dockerignore`（排除 target/node_modules/.env/docs 等）、`README.md` 部署段（Compose 原生两种）。
+- **改哪里**：根目录 `Dockerfile`（三 stage：rust:1.90-slim-bookworm 编默认 gnu 目标 relay、node:22-alpine 单独编控制台前端、debian:bookworm-slim 只留二进制与 dist-console 非 root 运行，healthcheck 打 `/healthz`）、`docker-compose.yml`（relay + caddy 反代 80/443，env_file 可选 + environment 默认值，四个命名卷持久化 data/logs/caddy 数据）、`Caddyfile`（默认 `:80` 裸 HTTP 开箱即用；反代 18788，WS/SSE 路径 `flush_interval -1`，改成域名时自动 HTTPS）、`.env.example`（端口、OIDC、隧道准入密钥、主控地址、OTA token 的填写位置）、`.dockerignore`（排除 target/node_modules/.env/docs 等）、`README.md` 部署段（Compose 原生两种）与「环境变量」章节（全量表：Compose 编排层/转发核心/注册密钥/镜像缓存与 blob/自更新/控制台/客户端侧，事实源 `server/relay/rust/src/config.rs` 与 `server/relay/rust/src/console/config.rs`）。
 - **联动**：`PLATFORM_ENABLED` 默认 `0`（纯转发开箱即用，不配 OIDC 也能起）；要开控制台需在 `.env` 设 `PLATFORM_ENABLED=1` 并填 OIDC 三项，否则 `console/config.rs problems()` 自检失败。镜像内关闭 `SELF_UPDATE=0`（不要容器里自替换二进制）；compose 注入 `TUNNEL_SECRET_AUTOGEN=1`（首次启动生成 `data/tunnel-register-secret`，0600）；绝对路径 `PLATFORM_DB_PATH=/opt/dsh-relay/data/console.db` 与 `PLATFORM_WEB_ROOT=/opt/dsh-relay/dist-console` 必须与 Dockerfile 里的目录一致；`BLOB_STORE=1` 时数据目录已经是绝对路径，满足 `main.rs` 的硬校验。插件端 `registerSecret` / `DSH_RELAY_REGISTER_SECRET` 要与 `TUNNEL_REGISTER_SECRET` 或自动生成文件里的值一致。
 - **守卫**：`npm test`（Docker 文件不参与 cargo test，改 Rust 源码或协议类型时仍要跑）；`docker compose config` 校验 compose 语法；`docker compose build relay` 实测能编出镜像；实际拉起后 `curl http://localhost/healthz` 应回 `ok`。
 - **坑**：**builder 不能用 `rust:1.90-alpine`**：它的 host target 是 musl，编 `displaydoc v0.2.7` 等 proc-macro 直接报 `cannot produce proc-macro for ... as the target aarch64-unknown-linux-musl does not support these crate types`（与 A1-02 的 `build-static.sh` 裸机场景不同——那里是用 musl-gcc 交叉编译发静态包给 Alpine 主机，容器里没必要）；改用 glibc 的 `rust:1.90-slim-bookworm` 编默认 gnu 目标。**builder 与 runtime 的 glibc 必须同代**：`rust:1.90`（不带后缀）是 trixie / glibc 2.39，runtime `debian:bookworm-slim` 是 2.36，编出的二进制在 runtime 直接报 `/lib/aarch64-linux-gnu/libc.so.6: version GLIBC_2.39 not found` 而反复重启；builder 用 `rust:1.90-slim-bookworm`（自带 cc、host 为 gnu、glibc 2.36）与 runtime bookworm 对齐即可。**别在 rust 镜像里 apt 装 nodejs**：deb.debian.org 的 node-* 依赖在本机实测超时，前端改用独立 `node:22-alpine` stage 编，两个 stage 互不依赖。**console-builder 的 WORKDIR 已是 `.../console`，COPY 必须用相对路径**（`COPY ... ./`、`COPY src ./src`），写完整源路径会嵌成 `.../console/server/relay/rust/console/tsconfig.json` 导致 `error TS5083: Cannot read file .../tsconfig.json`。**`server/relay-core/package.json` 不存在**（事实源是 `protocol-types.js`，无 npm 包），Dockerfile 里别 COPY 它，否则 `COPY failed: not found`。**空 `PLATFORM_OIDC_CLIENT_SECRET` + 控制台开启会让 relay 直接报配置错**，所以控制台默认关。`.env` 被 `.gitignore` 忽略、只有 `.env.example` 入库，真实密钥只放本地 `.env`；Caddy 自动 HTTPS 要求域名已解析到本机且 80/443 可达，裸 HTTP 用默认的 `:80` 配置。容器里从源码编译而非用发布静态包，所以不受 `SELF_UPDATE_SOURCE` 内置源缺失影响，但也绝不能打开自更新。`dist-console` 默认在二进制旁，Dockerfile 必须把 vite 产物从 `server/relay/rust/dist-console` 复制进镜像指定 `PLATFORM_WEB_ROOT`，否则控制台页面 404。
@@ -157,8 +157,8 @@
 ## B 段 · 文件清单（机械生成，勿手改）
 
 <!-- BEGIN:GENERATED-FILES -->
-> **A 段未覆盖**：21 / 34 个源文件没有任何条目的「改哪里」收它们。
-> 其中 1 个被「联动」点到过——`affected` 按名字找得到，但只会提示「顺带被点到」，
+> **A 段未覆盖**：20 / 34 个源文件没有任何条目的「改哪里」收它们。
+> 其中 0 个被「联动」点到过——`affected` 按名字找得到，但只会提示「顺带被点到」，
 > 没有条目「拥有」它们。完整清单见
 > [`docs/.dev-map-uncovered.txt`](.dev-map-uncovered.txt)——那是一份「地图待补清单」，
 > 不是缺陷清单；把条目补进 A 段后跑 `npm run map`，它会自己变短。

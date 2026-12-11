@@ -46,16 +46,44 @@
 
 ### Docker Compose（一键启动）
 
-装了 Docker 的机器，克隆本仓库后：
+装了 Docker（含 Compose 插件）的机器，克隆本仓库后：
 
 ```sh
-cp .env.example .env      # 可选：按需改端口/域名；不配 .env 也能直接起
+cp .env.example .env      # 可选：改端口/域名/密钥；不建 .env 也能按默认值直接起
 docker compose up -d --build
 ```
 
-默认以**纯转发**模式启动：relay 监听容器 `18788`，Caddy 把宿主机 `80` / `443` 转到它；健康检查 `curl http://localhost/healthz` 应返回 `ok`。首次启动自动生成隧道注册密钥到数据卷 `data/tunnel-register-secret`（0600），宿主插件的「注册密钥」/ `DSH_RELAY_REGISTER_SECRET` 填同一个值。数据是命名卷，重建容器不会丢。
+就这两条命令，不用预装 Rust、Node，也不用自己下载二进制 —— 镜像会从源码分阶段构建。启动后：
 
-需要控制台 / 自定义域名 / OIDC 时，编辑 `.env`（字段说明见文件内注释）；配域名后把 `Caddyfile` 首行改成域名以启用自动 HTTPS。容器里 `SELF_UPDATE=0`，升级用 `docker compose pull && docker compose up -d --build`，不会在运行中替换二进制。
+```sh
+curl http://localhost/healthz      # 返回 ok 即正常
+docker compose logs -f relay       # 看 relay 日志
+docker compose ps                  # 看两个容器状态
+```
+
+**这套编排加了什么文件**（都在仓库根目录）：
+
+| 文件 | 作用 |
+| --- | --- |
+| `Dockerfile` | 三阶段构建：`rust:1.90-slim-bookworm` 编 relay 二进制 → `node:22-alpine` 编控制台前端 → `debian:bookworm-slim` 只留二进制和静态资源、非 root 运行，带 `/healthz` 健康检查 |
+| `docker-compose.yml` | 编排 `relay` + `caddy` 两个服务和四个命名卷；把 `.env` 里的变量透传给 relay，把宿主机端口映射到 Caddy |
+| `Caddyfile` | 反代到 relay，关掉响应缓冲（`flush_interval -1`），保证 SSE 流式与 WebSocket 隧道不被攒批 |
+| `.env.example` | 所有可调项及其默认值的样例；复制成 `.env` 后按需修改 |
+| `.dockerignore` | 排除 `.git`、`node_modules`、`target` 等，避免把几个 G 的构建目录塞进镜像上下文 |
+
+**默认行为**：纯转发模式（`PLATFORM_ENABLED=0`，控制台不开）。Caddy 监听宿主机 `80`（HTTPS 端口 `443` 也映射了，但默认配置是纯 HTTP，不用证书），反代到容器内 relay 的 `18788`。容器内固定注入 `HOST=0.0.0.0`、`PORT=18788`、`PLATFORM_WEB_ROOT`、`PLATFORM_DB_PATH`、`SELF_UPDATE=0`（自更新关掉，避免运行中替换二进制）。
+
+**隧道注册密钥**：首次启动自动生成 64 位随机密钥写到命名卷的 `/opt/dsh-relay/data/tunnel-register-secret`（权限 0600），日志会打印提示；重启沿用同一份。取出来填到宿主插件的「注册密钥」（或环境变量 `DSH_RELAY_REGISTER_SECRET`）：
+
+```sh
+docker compose exec relay cat /opt/dsh-relay/data/tunnel-register-secret
+```
+
+数据在命名卷里，`docker compose down` 再 `up` 不会丢（想彻底重置用 `docker compose down -v`）。
+
+**开控制台 / 上 HTTPS**：编辑 `.env`，把 `PLATFORM_ENABLED=1` 并填 OIDC 三项（缺 `PLATFORM_OIDC_CLIENT_SECRET` 时 relay 自检会报控制台不可用，但转发不受影响）；配真实域名时把 `Caddyfile` 首行的 `:80` 改成你的域名以启用 Caddy 自动申请证书，同时把 `.env` 里 `PLATFORM_PUBLIC_BASE_URL` 改成 `https://你的域名`（cookie 的 Secure 标志和 OIDC 回调地址都基于它）。
+
+**升级**：镜像用源码构建，改完代码后 `docker compose up -d --build` 重新构建；拉上游更新则先 `git pull` 再执行同一条命令。自更新（`SELF_UPDATE`）在容器里是关的。
 
 ### 原生安装（systemd）
 
@@ -74,19 +102,111 @@ sudo sh install-binary.sh
 
 新版本发布后，装了的中转会自己升：下载 → 核对 → 试跑 → 替换 → 重启 → 自检，起不来自动回滚到上一版。要改代码、自己编一份改造版，走仓库里的 `deploy/install.sh`（源码路线，会装 Rust 并编译）。
 
-## 环境变量（可选能力）
+## 环境变量
 
-默认部署（纯转发）一个环境变量都不用配。下面这些是**可选**能力的开关：
+默认部署（纯转发）一个环境变量都不用配。下表按用途分组，列出**全部**可配置项；布尔项的值接受 `1` / `true` / `yes`（大小写不敏感），其余为假。带「Docker 固定」字样的项在 Compose 里已写死，一般不改。事实源是 `server/relay/rust/src/config.rs`（转发）与 `server/relay/rust/src/console/config.rs`（控制台）。
 
-- 控制台（微信登录 / 激活码 / 准入）：`PLATFORM_ENABLED=1` 起，其余见 `console/config.rs`。
-- 镜像兜底：`MIRROR_CACHE=0` 关（默认开），`MIRROR_FALLBACK_MS` 调阈值。
-- **历史 blob 存储**：`BLOB_STORE=1` 开（**默认关**），只存密文——中转不持钥、不解密，取密文按设备凭据摘要放行。容量与过期：单条 `MAX_BLOB_BYTES`（默认 5MB）、每实例 `MAX_BLOB_PER_INSTANCE_BYTES`（默认 64MB）、全局 `MAX_BLOB_TOTAL_BYTES`（默认 512MB，超了按更新时间从旧到新淘汰）、`BLOB_TTL_SECONDS`（默认 7 天，读写时顺手清过期）。
-- **iOS 离线推送**：由总控负责，中转没有推送相关配置。
-- **隧道注册密钥**：`TUNNEL_REGISTER_SECRET=...`（**默认不设 = 不校验**）。设了之后，每台宿主的插件必须配同一个值（桌面设置里的「注册密钥」，无头部署可用环境变量 `DSH_RELAY_REGISTER_SECRET`），中转在隧道注册时核对，不一致直接拒绝这条隧道。它的作用是防止别人知道你某台机器的实例号后顶掉它的隧道、把发往那台机器的手机请求连凭据头一起截走。**官方与公用中转应当开启校验**，否则隧道可被顶号；自建单机按需。不设则维持原样，任何能连上 `/tunnel` 的客户端都能自报实例号。
-- **自动生成注册密钥**：`TUNNEL_SECRET_AUTOGEN=1`（**默认关**）。首次启动且没有 `TUNNEL_REGISTER_SECRET` 时，生成一个随机密钥写进数据目录的 `tunnel-register-secret`（权限 0600），日志会提示；以后重启沿用同一份，宿主填同一个值即可。不开启时行为与以前完全一样。
-- **控制台管理员**：`PLATFORM_ADMIN_SUBS` 是逗号分隔的 OIDC sub 白名单，命中即管理员。`PLATFORM_BOOTSTRAP_FIRST_ADMIN=1` 才允许「库里还没有用户时，第一个登录的人自动成为管理员」，**默认关**。首次自建部署要么显式打开这个开关，要么先把自己的人放进 `PLATFORM_ADMIN_SUBS`，否则登录进去不会自动拿到管理权（`/overview`、`/nodes` 只对管理员开放，节点清单里的认领码非管理员看不到）。
-- **OTA 发布令牌**：`PLATFORM_OTA_CONTROL_TOKEN=...`。发布插件 OTA 包时用 `Authorization: Bearer <token>` 带上它；不配则发布接口关闭（下载不受影响）。令牌在读取上传包体之前就校验，未授权请求不会占用服务端为最大 32MB 包预留的内存。
-- **自更新源**：`SELF_UPDATE_SOURCE`（逗号分隔）只接受 `https://`（本机回环 `127.0.0.1` / `localhost` 可例外，用于调试用的静态目录）。自更新的清单和它声明的二进制地址走同一条链路，明文 `http://` 等于把完整性交给链路上的中间人，因此非 https 的源会被拒绝、记一条错误并跳过。
+### Compose 编排层（写在 `.env`，由 `docker-compose.yml` 消费）
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `PUBLIC_HTTP_PORT` | `80` | 宿主机 HTTP 端口，映射到 Caddy 容器。本机 80 被占用时改这里。 |
+| `PUBLIC_HTTPS_PORT` | `443` | 宿主机 HTTPS 端口映射。默认纯 HTTP 用不上，配域名启用自动 HTTPS 时需要。 |
+| `RELAY_DOMAIN` | `relay.example.com` | 传给 Caddy 容器的域名提示；实际是否启用 HTTPS 取决于 `Caddyfile` 首行是否改成域名。 |
+| `PLATFORM_PUBLIC_BASE_URL` | `http://127.0.0.1` | relay 对外地址。OIDC 回调地址由它拼出，控制台 cookie 的 Secure 标志也由它决定（`https` 开头才置 Secure）。域名 HTTPS 部署必须改成 `https://你的域名`。 |
+
+### 转发核心（`config.rs`；一般不动，仅大流量/特殊网络才调）
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | 监听地址。**Docker 固定 `0.0.0.0`**（容器内必须监听所有网卡才能被 Caddy 访问）。明文监听非回环地址时日志会提示要放在可信 TLS 反代之后。 |
+| `PORT` | `8700` | 监听端口。**Docker 固定 `18788`**。 |
+| `TRUSTED_PROXY_CIDRS` | 回环地址 | 可信反向代理 CIDR 列表（逗号分隔），决定 `X-Forwarded-For` 一类头是否采信。默认只信回环，正好匹配 "Caddy 与 relay 同容器网络" 的部署。 |
+| `MAX_FRAME_BYTES` | `8MB`（上限 64MB） | 单帧字节上限，超了整条隧道断开。 |
+| `MAX_BODY_BYTES` | `67MB`（上限 256MB） | 单请求体字节上限，比各路由上限宽一截。 |
+| `MAX_PENDING` | `256`（上限 100000） | 最多同时等待响应的请求数。 |
+| `MAX_SSE_CONNECTIONS` | `64`（上限 10000） | 每条隧道最多同时开多少条 SSE（按宿主电脑计）。 |
+| `MAX_SSE_PER_DEVICE` | `3`（上限 64） | 同一台手机最多占几条 SSE，超了顶掉自己最早那条。 |
+| `MAX_WS_CONNECTIONS` | `256`（上限 10000） | WebSocket 连接总数上限。 |
+| `MAX_WS_MESSAGE_BYTES` | `8MB`（上限 64MB） | 单条 WS 消息字节上限。 |
+| `MAX_WS_QUEUE_BYTES` | `16MB`（上限 128MB） | 每连接待发队列字节上限。 |
+| `WS_HEARTBEAT_MS` | `15000`（上限 600000） | WS 心跳间隔（毫秒）。 |
+| `WS_PONG_TIMEOUT_MS` | `60000`（上限 600000） | WS 心跳超时（毫秒）。 |
+| `TUNNEL_HEARTBEAT_MS` | `15000`（上限 600000） | 隧道心跳间隔（毫秒）。 |
+| `TUNNEL_PONG_TIMEOUT_MS` | `60000`（上限 600000） | 隧道心跳超时（毫秒）；刻意大于宿主侧，让宿主先发现断线重连。 |
+| `UNREGISTERED_TIMEOUT_MS` | `5000`（上限 60000） | 隧道连上后多久必须自报实例号，超时断开（清理空连接）。 |
+| `UPSTREAM_HEADER_TIMEOUT_MS` | `30000`（上限 600000） | 等上游响应头的超时（毫秒）。 |
+
+以上整数项越界或非整数会**直接报错退出**，没有静默修正。
+
+### 隧道注册密钥与安全
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `TUNNEL_REGISTER_SECRET` | 空 = 不校验 | 隧道注册密钥。设置后，宿主插件注册帧里的 `secret` 必须逐字节一致，否则拒绝该隧道。防止别人知道实例号后顶掉你的隧道、截走手机请求（含凭据头）。**公用中转务必开启**；宿主插件侧对应 `registerSecret` / `DSH_RELAY_REGISTER_SECRET`。 |
+| `TUNNEL_SECRET_AUTOGEN` | `0`（关） | 首次启动且未设 `TUNNEL_REGISTER_SECRET` 时，自动生成 64 位随机密钥写到数据目录的 `tunnel-register-secret`（0600），重启沿用。**Docker Compose 默认开**（`=1`）。 |
+| `MIN_PLUGIN_VERSION` | 空 = 不拦 | 最低可接受插件版本（形如 `0.4.7`）。低于它的宿主在注册阶段被挡下，手机收到带 `plugin_too_old` 的 503，而不是「电脑不在线」。 |
+
+### 镜像缓存与历史 blob
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `MIRROR_CACHE` | `1`（开） | 宿主离线时用最后一份镜像兜底（会话清单与工作区，标 stale）。关掉后连正文都不落盘，只留每台的凭据摘要——不想让中转持有会话内容就设 `0`。 |
+| `MIRROR_FALLBACK_MS` | `2500`（上限 60000） | 宿主多久没回来就先用缓存（毫秒）。弱网下先给缓存再取消上游。`0` = 只关弱网计时兜底，上游 5xx 时仍可用镜像。 |
+| `BLOB_STORE` | `0`（关） | 历史 blob 存储。开启后只存密文——中转不持钥、不解密，取密文按设备凭据摘要放行。 |
+| `MAX_BLOB_BYTES` | `5MB`（上限 64MB） | 单条 blob 上限，超了拒收并保留旧的。与 `MAX_FRAME_BYTES` 硬耦合：base64 后超帧会断开整条隧道，配置不合法时启动直接报错。 |
+| `MAX_BLOB_PER_INSTANCE_BYTES` | `64MB`（上限 1GB） | 每实例的 blob 总量上限。 |
+| `MAX_BLOB_TOTAL_BYTES` | `512MB`（上限 8GB） | 全局 blob 总量上限，超了按更新时间从旧到新淘汰。 |
+| `BLOB_TTL_SECONDS` | `604800`（7 天，上限 1 年） | blob 存活时长（秒），读写时顺手清过期。 |
+| `DEBUG_SSE` | `0`（关） | 打开 SSE 调试日志。 |
+| `DEBUG_SYNC_STATS` | `0`（关） | 每分钟按实例打一行「收到多少 sync 帧、多大」，用于排查谁还在推整份镜像。 |
+
+### 自更新
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `SELF_UPDATE` | `0`（关） | 开启后中转自己检查并升到更新源上的新版本。**Docker 固定 `0`**——容器中靠重建镜像升级，不让运行中替换二进制。 |
+| `SELF_UPDATE_INTERVAL_SECONDS` | `86400`（1 天） | 查新间隔（秒），只允许 1 天～1 周，越界报错。 |
+| `SELF_UPDATE_SOURCE` | 编译期内置（源码编译为空） | 更新源基址，逗号分隔按顺序尝试，每个下面要能取到 `latest.json`。**只接受 `https://`**（本机回环 `127.0.0.1` / `localhost` 调试可例外），明文 http 源会被拒绝并跳过。 |
+
+### 控制台（微信登录 / 激活码 / 准入；`PLATFORM_ENABLED=1` 才生效）
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `PLATFORM_ENABLED` | `0`（关） | 控制台总开关。关闭时中转只做转发；下面这些项都只在开启时生效。 |
+| `PLATFORM_OIDC_ISSUER` | 空 | OIDC 发行方 URL，微信登录对接用。 |
+| `PLATFORM_OIDC_CLIENT_ID` | `dsh-hub-platform` | OIDC 客户端 ID。 |
+| `PLATFORM_OIDC_CLIENT_SECRET` | 空 | OIDC 客户端密钥。**开启控制台时必填**，否则 relay 自检报「控制台不可用」（转发不受影响）。 |
+| `PLATFORM_OIDC_REDIRECT_URI` | `{PUBLIC_BASE_URL}/api/platform/v1/auth/callback` | OIDC 回调地址，一般不用改。 |
+| `PLATFORM_OIDC_SCOPE` | `openid profile wechat_identity` | OIDC 请求 scope。 |
+| `PLATFORM_OIDC_STATE_TTL_SECONDS` | `600` | 登录态 state 的有效期（秒）。 |
+| `PLATFORM_OIDC_TIMEOUT_MS` | `10000` | 请求 OIDC 的超时（毫秒）。 |
+| `PLATFORM_ADMIN_SUBS` | 空 | 管理员 OIDC sub 白名单，逗号分隔，命中即管理员。 |
+| `PLATFORM_BOOTSTRAP_FIRST_ADMIN` | `0`（关） | 开启后「库里还没有用户时第一个登录的人自动成为管理员」。自建首次部署要么开它，要么先把自己的 sub 放进 `PLATFORM_ADMIN_SUBS`，否则登录进去也没有管理权。 |
+| `PLATFORM_SESSION_COOKIE` | `dsh_platform_session` | 会话 cookie 名。 |
+| `PLATFORM_SESSION_TTL_SECONDS` | `2592000`（30 天） | 会话有效期（秒）。 |
+| `PLATFORM_WEB_PREFIX` | `/platform` | 控制台页面路由前缀。 |
+| `PLATFORM_DB_PATH` | `data/console.db` | 控制台 SQLite 库路径。**Docker 固定 `/opt/dsh-relay/data/console.db`**。 |
+| `PLATFORM_WEB_ROOT` | 空 | 控制台静态资源目录。**Docker 固定 `/opt/dsh-relay/dist-console`**。 |
+| `PLATFORM_OTA_ROOT` | `data/plugin-ota` | OTA 包存放目录。 |
+| `PLATFORM_OTA_CONTROL_TOKEN` | 空 = 发布接口关闭 | OTA 发布令牌，发布时用 `Authorization: Bearer <token>` 带上；下载不受影响。 |
+| `PLATFORM_MASTER_URL` | 空 | 外部主控地址（公网必须 `https://`）；留空则把本机当主控（自托管模式）。 |
+| `PLATFORM_CLAIM_CODE` | 空 | 向主控认领节点用的认领码。 |
+| `PLATFORM_MASTER_TOKEN` | 空 | 主控访问令牌。 |
+| `PLATFORM_NODE_NAME` | 主机名 | 本机作为被控端时显示的名字。 |
+| `PLATFORM_ACCEPTS_REPORTS` | `1`（开） | 是否接收被控端上报。 |
+| `PLATFORM_REPORT_INTERVAL_SECONDS` | `300` | 向主控上报的间隔（秒），自动钳在 30～86400。 |
+| `PLATFORM_RATE_LIMIT_WINDOW_SECONDS` | `60` | 限流窗口（秒），钳在 1～3600。 |
+| `PLATFORM_LICENSE_RATE_LIMIT` | `30` | 激活码接口每窗口请求上限，钳在 1～100000。 |
+| `PLATFORM_REPORT_RATE_LIMIT` | `60` | 上报接口每窗口请求上限，钳在 1～100000。 |
+
+**iOS 离线推送由总控负责，中转没有相关配置。**
+
+### 客户端侧（插件，非本服务）
+
+| 变量 | 用途 |
+| --- | --- |
+| `DSH_RELAY_REGISTER_SECRET` | 桌面插件无头部署时提供注册密钥，等同设置里的「注册密钥」，须与服务端 `TUNNEL_REGISTER_SECRET` 或自动生成的文件内容一致。 |
 
 ## 开发与测试
 
