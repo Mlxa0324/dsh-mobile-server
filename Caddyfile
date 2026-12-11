@@ -1,0 +1,14 @@
+# 默认纯 HTTP，监听容器内 80 端口，开箱即用（宿主机映射见 docker-compose.yml）。
+# 有域名并想自动 HTTPS 时，把下面第一行改成你的域名，例如：relay.example.com {
+# Caddy 会自动申请证书，此时 80/443 都要能从公网访问，且 PLATFORM_PUBLIC_BASE_URL
+# 也要同步改成 https://你的域名。
+:80 {
+    encode zstd gzip
+
+    # 全部反代到 relay。flush_interval -1 关闭响应缓冲，SSE 流式与 WebSocket
+    # 隧道才不会被攒批；Caddy 原生支持 WS Upgrade，无需额外配置。
+    # 控制台静态资源、页面、API、/healthz、/tunnel 都走同一条反代。
+    reverse_proxy relay:18788 {
+        flush_interval -1
+    }
+}

@@ -44,6 +44,21 @@
 
 ## 部署
 
+### Docker Compose（一键启动）
+
+装了 Docker 的机器，克隆本仓库后：
+
+```sh
+cp .env.example .env      # 可选：按需改端口/域名；不配 .env 也能直接起
+docker compose up -d --build
+```
+
+默认以**纯转发**模式启动：relay 监听容器 `18788`，Caddy 把宿主机 `80` / `443` 转到它；健康检查 `curl http://localhost/healthz` 应返回 `ok`。首次启动自动生成隧道注册密钥到数据卷 `data/tunnel-register-secret`（0600），宿主插件的「注册密钥」/ `DSH_RELAY_REGISTER_SECRET` 填同一个值。数据是命名卷，重建容器不会丢。
+
+需要控制台 / 自定义域名 / OIDC 时，编辑 `.env`（字段说明见文件内注释）；配域名后把 `Caddyfile` 首行改成域名以启用自动 HTTPS。容器里 `SELF_UPDATE=0`，升级用 `docker compose pull && docker compose up -d --build`，不会在运行中替换二进制。
+
+### 原生安装（systemd）
+
 在一台 Linux 服务器上，`root` 跑一次：
 
 ```sh
