@@ -1,15 +1,16 @@
-# 构建 dsh-relay 容器镜像并推到 GHCR（GitHub 自带的容器镜像仓库）。
+# 构建 dsh-relay 镜像并推送到 GHCR + Docker Hub（双仓库）。
 #
-# GHCR 和这个仓库绑定：镜像地址 ghcr.io/mlxa0324/dsh-mobile-server，
-# 用 GitHub 自带的 GITHUB_TOKEN 就能推，不用单独申请账号 or token。
+# 两个仓库：
+#   - GHCR：ghcr.io/<owner>/<repo>，始终推送，用内置 GITHUB_TOKEN，零配置。
+#   - Docker Hub：<DOCKERHUB_USERNAME>/dsh-mobile-server，可选，需在仓库配置两项：
+#       Variables → DOCKERHUB_USERNAME = 你的 Docker Hub 用户名
+#       Secrets   → DOCKERHUB_TOKEN    = Docker Hub Access Token（不是登录密码）
+#     两项都配了才推 Docker Hub，没配只推 GHCR，不影响原有流程。
 #
-# 触发方式（二选一）：
-#   1) 推 main：自动构建并打 latest（日常开发用）
+# 触发方式：
+#   1) 推 main：自动构建并打 latest
 #   2) 推 tag，例如 git tag docker-v0.1.34 && git push fork docker-v0.1.34：打版本标签
-#
-# 前置：仓库 Settings → Actions → General → Workflow permissions 要选
-# 「Read and write permissions」，否则 GITHUB_TOKEN 没有 packages: write 权限。
-# 推镜像前需先确认 fork 仓库可见性：公开仓库的镜像默认公开，私有仓库默认私有。
+#   3) 手动触发：打时间戳标签
 name: docker-image
 
 on:
@@ -28,6 +29,9 @@ env:
   REGISTRY: ghcr.io
   # metadata-action 会把仓库名里的大小写转成小写（GHCR 只认小写）
   IMAGE_NAME: ${{ github.repository }}
+  # Docker Hub 凭证：用户名放 Variables（非敏感），Token 放 Secrets（敏感）
+  DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
 jobs:
   build:
@@ -50,11 +54,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 生成镜像标签
-        id: meta
+      # 只有两项 Docker Hub 凭证都配了才登录 + 推 Docker Hub，否则优雅跳过。
+      - name: 登录 Docker Hub
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - name: 生成标签（GHCR）
+        id: meta-ghcr
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value={{date 'YYYYMMDD-HHmmss'}},enable=${{ github.event_name == 'workflow_dispatch' }}
+
+      - name: 生成标签（Docker Hub）
+        id: meta-dh
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.DOCKERHUB_USERNAME }}/dsh-mobile-server
           tags: |
             type=ref,event=tag
             type=raw,value=latest,enable={{is_default_branch}}
@@ -66,8 +89,11 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          # meta-dh 被跳过时它的 tags 输出为空，不影响 GHCR 标签。
+          tags: |
+            ${{ steps.meta-ghcr.outputs.tags }}
+            ${{ steps.meta-dh.outputs.tags }}
+          labels: ${{ steps.meta-ghcr.outputs.labels }}
           # Rust 依赖编译是大头，缓存到 Actions cache：锁文件没变就复用，几分钟出包。
           cache-from: type=gha
           cache-to: type=gha,mode=max

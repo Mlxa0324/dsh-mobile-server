@@ -53,7 +53,7 @@ cp .env.example .env      # 可选：改端口/域名/密钥；不建 .env 也�
 docker compose up -d
 ```
 
-就这两条命令，不用预装 Rust、Node，也不用编译 —— relay 镜像直接从 GHCR 拉预构建好的（amd64/arm64 都有），Caddy 镜像 Docker 自动拉。启动后：
+就这两条命令，不用预装 Rust、Node，也不用编译 —— relay 镜像直接从 Docker Hub 拉预构建好的（amd64/arm64 都有），Caddy 镜像 Docker 自动拉。启动后：
 
 ```sh
 curl http://localhost/healthz      # 返回 ok 即正常
@@ -65,7 +65,7 @@ docker compose ps                  # 看两个容器状态
 
 | 文件 | 作用 |
 | --- | --- |
-| `docker-compose.yml` | 编排 `relay` + `caddy` 两个服务和四个命名卷；默认拉 GHCR 预构建镜像，把 `.env` 变量透传给 relay，把宿主机端口映射到 Caddy |
+| `docker-compose.yml` | 编排 `relay` + `caddy` 两个服务和四个命名卷；默认拉 Docker Hub 预构建镜像（`.env` 里 `RELAY_IMAGE` 可切 GHCR），把 `.env` 变量透传给 relay，把宿主机端口映射到 Caddy |
 | `Caddyfile` | 反代到 relay，关掉响应缓冲（`flush_interval -1`），保证 SSE 流式与 WebSocket 隧道不被攒批 |
 | `.env.example` | 所有可调项及其默认值的样例；复制成 `.env` 后按需修改 |
 | `Dockerfile` / `.dockerignore` | 只在「自己从源码构建」时才需要，跟随仓库保存；三阶段构建（rust 编 relay → node 编控制台 → slim 运行），`.dockerignore` 排除 `.git`/`node_modules`/`target` |
@@ -82,9 +82,16 @@ docker compose exec relay cat /opt/dsh-relay/data/tunnel-register-secret
 
 **开控制台 / 上 HTTPS**：编辑 `.env`，把 `PLATFORM_ENABLED=1` 并填 OIDC 三项（缺 `PLATFORM_OIDC_CLIENT_SECRET` 时 relay 自检会报控制台不可用，但转发不受影响）；配真实域名时把 `Caddyfile` 首行的 `:80` 改成你的域名以启用 Caddy 自动申请证书，同时把 `.env` 里 `PLATFORM_PUBLIC_BASE_URL` 改成 `https://你的域名`（cookie 的 Secure 标志和 OIDC 回调地址都基于它）。
 
-**升级**：`docker compose pull && docker compose up -d` 拉最新 GHCR 镜像重建容器；要改代码自己编，则放开 `docker-compose.yml` 里的 `build` 段并在部署目录放齐源码，再 `docker compose up -d --build`。自更新（`SELF_UPDATE`）在容器里是关的。
+**升级**：`docker compose pull && docker compose up -d` 拉最新镜像重建容器；要改代码自己编，则放开 `docker-compose.yml` 里的 `build` 段并在部署目录放齐源码，再 `docker compose up -d --build`。自更新（`SELF_UPDATE`）在容器里是关的。
 
-**镜像放哪**：relay 镜像推在 GHCR —— `ghcr.io/mlxa0324/dsh-mobile-server:latest`，由 `.github/workflows/docker-image.yml` 在推 `main` 或打 `docker-v*` 标签时自动构建 amd64 + arm64 并推送（用 GitHub 内置 `GITHUB_TOKEN`，不用单独账号）。每台机器 `docker compose up -d` 直接拉，**没有一台需要编译**。私有仓库镜像默认私有，需先 `docker login ghcr.io -u 用户名`（密码用 GitHub PAT，需 `read:packages`）；本 fork 是公开仓库，免登录直接拉。已把 fork 的 **Settings → Actions → General → Workflow permissions** 设为 **Read and write permissions**，`GITHUB_TOKEN` 有 `packages: write` 权限。
+**镜像放哪**：relay 镜像默认推在 **Docker Hub** —— `mlxa0324/dsh-mobile-server:latest`，同时推 GHCR —— `ghcr.io/mlxa0324/dsh-mobile-server:latest`。`.github/workflows/docker-image.yml` 在推 `main` 或打 `docker-v*` 标签时构建 amd64 + arm64 双架构并推两处。每台机器 `docker compose up -d` 直接拉，**没有一台需要编译**。切换仓库只改 `.env` 里的 `RELAY_IMAGE`（Docker Hub 免登录；GHCR 本 fork 公开也免登录）。
+
+**给 fork 配 Docker Hub 推送**：Docker Hub 免费账号就能存公开镜像。在 hub.docker.com 注册后：
+1. **hub.docker.com → Account Settings → Security → New Access Token**，名称随意、权限选 `Read, write, delete`，生成后复制保存（只显示一次）。
+2. 在你的 fork 仓库 **Settings → Secrets and variables → Actions**：
+   - **Variables → New repository variable**：`DOCKERHUB_USERNAME` = 你的 Docker Hub 用户名
+   - **Secrets → New repository secret**：`DOCKERHUB_TOKEN` = 上一步的 Access Token（不是登录密码）
+3. 之后推 `main` / 打 tag / 手动触发都会自动推到 `<用户名>/dsh-mobile-server`。两项没配时 workflow 只推 GHCR，不影响原流程。镜像仓库默认在 Docker Hub 是**公开**的（免登录拉），要私有需去 Hub 上改仓库可见性并在部署机 `docker login`。
 
 ### 原生安装（systemd）
 
@@ -111,6 +118,7 @@ sudo sh install-binary.sh
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
+| `RELAY_IMAGE` | `mlxa0324/dsh-mobile-server:latest` | relay 镜像来源。默认 Docker Hub；切 GHCR 设 `ghcr.io/mlxa0324/dsh-mobile-server:latest`。 |
 | `PUBLIC_HTTP_PORT` | `80` | 宿主机 HTTP 端口，映射到 Caddy 容器。本机 80 被占用时改这里。 |
 | `PUBLIC_HTTPS_PORT` | `443` | 宿主机 HTTPS 端口映射。默认纯 HTTP 用不上，配域名启用自动 HTTPS 时需要。 |
 | `RELAY_DOMAIN` | `relay.example.com` | 传给 Caddy 容器的域名提示；实际是否启用 HTTPS 取决于 `Caddyfile` 首行是否改成域名。 |

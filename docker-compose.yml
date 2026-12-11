@@ -1,7 +1,8 @@
 services:
   relay:
-    # 默认直接拉 GHCR 预构建镜像（amd64/arm64 都有），每台机器不用编译。
-    image: ghcr.io/mlxa0324/dsh-mobile-server:latest
+    # 默认直接拉 Docker Hub 预构建镜像（amd64/arm64 都有），每台机器不用编译。
+    # 想换回 GHCR：在 .env 里设 RELAY_IMAGE=ghcr.io/mlxa0324/dsh-mobile-server:latest
+    image: "${RELAY_IMAGE:-mlxa0324/dsh-mobile-server:latest}"
     # 要自己从源码构建（改过代码 / 离线环境）时，放开下面 build 三行并删掉上面的 image 行：
     # build:
     #   context: .
