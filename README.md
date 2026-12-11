@@ -85,6 +85,8 @@ docker compose exec relay cat /opt/dsh-relay/data/tunnel-register-secret
 
 **升级**：镜像用源码构建，改完代码后 `docker compose up -d --build` 重新构建；拉上游更新则先 `git pull` 再执行同一条命令。自更新（`SELF_UPDATE`）在容器里是关的。
 
+**镜像放哪 / 要不要传**：本机单机部署不用传任何镜像 —— `docker compose up -d --build` 在部署机上从源码构建（`dsh-relay:local`），Caddy 镜像由 Docker 自动拉取。GitHub 本身不存 Docker 镜像，但它带的 **GHCR（ghcr.io）** 和这个仓库绑定、免费：推 `main` 或打 `docker-v*` 标签时，`.github/workflows/docker-image.yml` 会自动构建 amd64 + arm64 两个架构并推到 `ghcr.io/mlxa0324/dsh-mobile-server`（用 GitHub 内置的 `GITHUB_TOKEN`，不用单独账号）。多机部署时不用每台都编译：把 `docker-compose.yml` 里 relay 的 `build` 三行删掉、放开注释里的 `image: ghcr.io/mlxa0324/dsh-mobile-server:latest`，然后 `docker compose up -d`。私有仓库镜像默认私有，需要先 `docker login ghcr.io -u 用户名`（密码用 GitHub PAT，需 `read:packages`）；公开仓库直接拉。首次启用前在 fork 的 **Settings → Actions → General → Workflow permissions** 选 **Read and write permissions**，否则 `GITHUB_TOKEN` 没有 `packages: write` 权限，推镜像会失败。
+
 ### 原生安装（systemd）
 
 在一台 Linux 服务器上，`root` 跑一次：

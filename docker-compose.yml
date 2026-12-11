@@ -1,9 +1,11 @@
 services:
   relay:
-    build:
+    # 两种取镜像方式，二选一：
+    build:                                  # ① 默认：从本仓库源码构建
       context: .
       dockerfile: Dockerfile
     image: dsh-relay:local
+    # image: ghcr.io/mlxa0324/dsh-mobile-server:latest  # ② 多机部署：改用 GHCR 现成镜像（删掉上面 build 三行、放开本行）
     container_name: dsh-relay
     restart: unless-stopped
     env_file:
