@@ -1,11 +1,13 @@
 services:
   relay:
-    # 两种取镜像方式，二选一：
-    build:                                  # ① 默认：从本仓库源码构建
-      context: .
-      dockerfile: Dockerfile
-    image: dsh-relay:local
-    # image: ghcr.io/mlxa0324/dsh-mobile-server:latest  # ② 多机部署：改用 GHCR 现成镜像（删掉上面 build 三行、放开本行）
+    # 默认直接拉 GHCR 预构建镜像（amd64/arm64 都有），每台机器不用编译。
+    image: ghcr.io/mlxa0324/dsh-mobile-server:latest
+    # 要自己从源码构建（改过代码 / 离线环境）时，放开下面 build 三行并删掉上面的 image 行：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    #   tags:
+    #     - dsh-relay:local
     container_name: dsh-relay
     restart: unless-stopped
     env_file:

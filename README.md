@@ -46,14 +46,14 @@
 
 ### Docker Compose（一键启动）
 
-装了 Docker（含 Compose 插件）的机器，克隆本仓库后：
+装了 Docker（含 Compose 插件）的机器，**不用克隆整个仓库**——只需下面三个文件（从本仓库根目录拷到部署目录）：`docker-compose.yml`、`Caddyfile`、`.env.example`。然后：
 
 ```sh
 cp .env.example .env      # 可选：改端口/域名/密钥；不建 .env 也能按默认值直接起
-docker compose up -d --build
+docker compose up -d
 ```
 
-就这两条命令，不用预装 Rust、Node，也不用自己下载二进制 —— 镜像会从源码分阶段构建。启动后：
+就这两条命令，不用预装 Rust、Node，也不用编译 —— relay 镜像直接从 GHCR 拉预构建好的（amd64/arm64 都有），Caddy 镜像 Docker 自动拉。启动后：
 
 ```sh
 curl http://localhost/healthz      # 返回 ok 即正常
@@ -65,11 +65,10 @@ docker compose ps                  # 看两个容器状态
 
 | 文件 | 作用 |
 | --- | --- |
-| `Dockerfile` | 三阶段构建：`rust:1.90-slim-bookworm` 编 relay 二进制 → `node:22-alpine` 编控制台前端 → `debian:bookworm-slim` 只留二进制和静态资源、非 root 运行，带 `/healthz` 健康检查 |
-| `docker-compose.yml` | 编排 `relay` + `caddy` 两个服务和四个命名卷；把 `.env` 里的变量透传给 relay，把宿主机端口映射到 Caddy |
+| `docker-compose.yml` | 编排 `relay` + `caddy` 两个服务和四个命名卷；默认拉 GHCR 预构建镜像，把 `.env` 变量透传给 relay，把宿主机端口映射到 Caddy |
 | `Caddyfile` | 反代到 relay，关掉响应缓冲（`flush_interval -1`），保证 SSE 流式与 WebSocket 隧道不被攒批 |
 | `.env.example` | 所有可调项及其默认值的样例；复制成 `.env` 后按需修改 |
-| `.dockerignore` | 排除 `.git`、`node_modules`、`target` 等，避免把几个 G 的构建目录塞进镜像上下文 |
+| `Dockerfile` / `.dockerignore` | 只在「自己从源码构建」时才需要，跟随仓库保存；三阶段构建（rust 编 relay → node 编控制台 → slim 运行），`.dockerignore` 排除 `.git`/`node_modules`/`target` |
 
 **默认行为**：纯转发模式（`PLATFORM_ENABLED=0`，控制台不开）。Caddy 监听宿主机 `80`（HTTPS 端口 `443` 也映射了，但默认配置是纯 HTTP，不用证书），反代到容器内 relay 的 `18788`。容器内固定注入 `HOST=0.0.0.0`、`PORT=18788`、`PLATFORM_WEB_ROOT`、`PLATFORM_DB_PATH`、`SELF_UPDATE=0`（自更新关掉，避免运行中替换二进制）。
 
@@ -83,9 +82,9 @@ docker compose exec relay cat /opt/dsh-relay/data/tunnel-register-secret
 
 **开控制台 / 上 HTTPS**：编辑 `.env`，把 `PLATFORM_ENABLED=1` 并填 OIDC 三项（缺 `PLATFORM_OIDC_CLIENT_SECRET` 时 relay 自检会报控制台不可用，但转发不受影响）；配真实域名时把 `Caddyfile` 首行的 `:80` 改成你的域名以启用 Caddy 自动申请证书，同时把 `.env` 里 `PLATFORM_PUBLIC_BASE_URL` 改成 `https://你的域名`（cookie 的 Secure 标志和 OIDC 回调地址都基于它）。
 
-**升级**：镜像用源码构建，改完代码后 `docker compose up -d --build` 重新构建；拉上游更新则先 `git pull` 再执行同一条命令。自更新（`SELF_UPDATE`）在容器里是关的。
+**升级**：`docker compose pull && docker compose up -d` 拉最新 GHCR 镜像重建容器；要改代码自己编，则放开 `docker-compose.yml` 里的 `build` 段并在部署目录放齐源码，再 `docker compose up -d --build`。自更新（`SELF_UPDATE`）在容器里是关的。
 
-**镜像放哪 / 要不要传**：本机单机部署不用传任何镜像 —— `docker compose up -d --build` 在部署机上从源码构建（`dsh-relay:local`），Caddy 镜像由 Docker 自动拉取。GitHub 本身不存 Docker 镜像，但它带的 **GHCR（ghcr.io）** 和这个仓库绑定、免费：推 `main` 或打 `docker-v*` 标签时，`.github/workflows/docker-image.yml` 会自动构建 amd64 + arm64 两个架构并推到 `ghcr.io/mlxa0324/dsh-mobile-server`（用 GitHub 内置的 `GITHUB_TOKEN`，不用单独账号）。多机部署时不用每台都编译：把 `docker-compose.yml` 里 relay 的 `build` 三行删掉、放开注释里的 `image: ghcr.io/mlxa0324/dsh-mobile-server:latest`，然后 `docker compose up -d`。私有仓库镜像默认私有，需要先 `docker login ghcr.io -u 用户名`（密码用 GitHub PAT，需 `read:packages`）；公开仓库直接拉。首次启用前在 fork 的 **Settings → Actions → General → Workflow permissions** 选 **Read and write permissions**，否则 `GITHUB_TOKEN` 没有 `packages: write` 权限，推镜像会失败。
+**镜像放哪**：relay 镜像推在 GHCR —— `ghcr.io/mlxa0324/dsh-mobile-server:latest`，由 `.github/workflows/docker-image.yml` 在推 `main` 或打 `docker-v*` 标签时自动构建 amd64 + arm64 并推送（用 GitHub 内置 `GITHUB_TOKEN`，不用单独账号）。每台机器 `docker compose up -d` 直接拉，**没有一台需要编译**。私有仓库镜像默认私有，需先 `docker login ghcr.io -u 用户名`（密码用 GitHub PAT，需 `read:packages`）；本 fork 是公开仓库，免登录直接拉。已把 fork 的 **Settings → Actions → General → Workflow permissions** 设为 **Read and write permissions**，`GITHUB_TOKEN` 有 `packages: write` 权限。
 
 ### 原生安装（systemd）
 
