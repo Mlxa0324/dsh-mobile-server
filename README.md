@@ -84,7 +84,7 @@ docker compose exec relay cat /opt/dsh-relay/data/tunnel-register-secret
 
 **升级**：`docker compose pull && docker compose up -d` 拉最新镜像重建容器；要改代码自己编，则放开 `docker-compose.yml` 里的 `build` 段并在部署目录放齐源码，再 `docker compose up -d --build`。自更新（`SELF_UPDATE`）在容器里是关的。
 
-**镜像放哪**：relay 镜像默认推在 **Docker Hub** —— `mlxa0324/dsh-mobile-server:latest`，同时推 GHCR —— `ghcr.io/mlxa0324/dsh-mobile-server:latest`。`.github/workflows/docker-image.yml` 在推 `main` 或打 `docker-v*` 标签时构建 amd64 + arm64 双架构并推两处。每台机器 `docker compose up -d` 直接拉，**没有一台需要编译**。切换仓库只改 `.env` 里的 `RELAY_IMAGE`（Docker Hub 免登录；GHCR 本 fork 公开也免登录）。
+**镜像放哪**：relay 镜像默认推在 **Docker Hub** —— `879667723/dsh-mobile-server:latest`，同时推 GHCR —— `ghcr.io/mlxa0324/dsh-mobile-server:latest`。`.github/workflows/docker-image.yml` 在推 `main` 或打 `docker-v*` 标签时构建 amd64 + arm64 双架构并推两处。每台机器 `docker compose up -d` 直接拉，**没有一台需要编译**。切换仓库只改 `.env` 里的 `RELAY_IMAGE`（Docker Hub 免登录；GHCR 本 fork 公开也免登录）。
 
 **给 fork 配 Docker Hub 推送**：Docker Hub 免费账号就能存公开镜像。在 hub.docker.com 注册后：
 1. **hub.docker.com → Account Settings → Security → New Access Token**，名称随意、权限选 `Read, write, delete`，生成后复制保存（只显示一次）。
@@ -118,7 +118,7 @@ sudo sh install-binary.sh
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `RELAY_IMAGE` | `mlxa0324/dsh-mobile-server:latest` | relay 镜像来源。默认 Docker Hub；切 GHCR 设 `ghcr.io/mlxa0324/dsh-mobile-server:latest`。 |
+| `RELAY_IMAGE` | `879667723/dsh-mobile-server:latest` | relay 镜像来源。默认 Docker Hub；切 GHCR 设 `ghcr.io/mlxa0324/dsh-mobile-server:latest`。 |
 | `PUBLIC_HTTP_PORT` | `80` | 宿主机 HTTP 端口，映射到 Caddy 容器。本机 80 被占用时改这里。 |
 | `PUBLIC_HTTPS_PORT` | `443` | 宿主机 HTTPS 端口映射。默认纯 HTTP 用不上，配域名启用自动 HTTPS 时需要。 |
 | `RELAY_DOMAIN` | `relay.example.com` | 传给 Caddy 容器的域名提示；实际是否启用 HTTPS 取决于 `Caddyfile` 首行是否改成域名。 |
